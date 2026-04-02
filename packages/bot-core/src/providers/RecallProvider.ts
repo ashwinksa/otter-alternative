@@ -16,14 +16,43 @@ interface RecallBotStatus {
 }
 
 interface RecallTranscriptSegment {
-  speaker: string;
-  speaker_id: number;
+  participant: {
+    id: number;
+    name: string | null;
+  };
+  language_code: string;
   words: Array<{
     text: string;
-    start_timestamp: number;
-    end_timestamp: number;
-    confidence: number;
+    start_timestamp: { absolute: string | null; relative: number };
+    end_timestamp: { absolute: string | null; relative: number };
   }>;
+}
+
+function getSegmentRelativeStart(segment: RecallTranscriptSegment): number {
+  return segment.words[0]?.start_timestamp.relative ?? Number.MAX_SAFE_INTEGER;
+}
+
+interface RecallTranscriptArtifact {
+  id: string;
+  status: { code: 'processing' | 'done' | 'failed' | 'deleted' };
+  data: {
+    download_url: string | null;
+  };
+}
+
+interface RecallBotDetail {
+  id: string;
+  status_changes: RecallBotStatus['status_changes'];
+  meeting_participants: RecallBotStatus['meeting_participants'];
+  transcript?: { id: string } | null;
+  recordings?: Array<{ id: string; transcript?: { id: string } | null }>;
+}
+
+interface RecallRecording {
+  id: string;
+  bot: { id: string };
+  status: { code: string };
+  transcript?: { id: string } | null;
 }
 
 type BotState =
@@ -48,12 +77,11 @@ export class RecallProvider implements BotProvider {
   private baseUrl: string;
   private botId: string | null = null;
   private statusPollTimer: ReturnType<typeof setInterval> | null = null;
-  private transcriptPollTimer: ReturnType<typeof setInterval> | null = null;
-  private lastTranscriptIndex = 0;
   private currentState: BotState = 'ready';
   private abortController: AbortController | null = null;
+  private lastTranscriptIndex = 0;
 
-  constructor(apiKey: string, baseUrl = 'https://api.recall.ai/api/v1/') {
+  constructor(apiKey: string, baseUrl = 'https://ap-northeast-1.recall.ai/api/v1/') {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
   }
@@ -126,9 +154,6 @@ export class RecallProvider implements BotProvider {
       body: JSON.stringify({
         meeting_url: meetUrl,
         bot_name: botName,
-        transcription_options: {
-          provider: 'default',
-        },
       }),
     });
 
@@ -138,8 +163,9 @@ export class RecallProvider implements BotProvider {
     // 2. Wait until the bot is actually in the call (or fails)
     await this.waitForCallJoin();
 
-    // 3. Start background polling for transcripts
-    this.startTranscriptPolling();
+    // 3. Wait for meeting to end, then request async transcription
+    await this.waitForMeetingEnd();
+    await this.requestAndWaitForTranscript();
   }
 
   onAudioChunk(callback: (chunk: AudioChunk) => void): void {
@@ -250,52 +276,118 @@ export class RecallProvider implements BotProvider {
     return map[code] ?? 'ready';
   }
 
-  // ─── Transcript polling ────────────────────────────────────────
+  // ─── Meeting end detection ──────────────────────────────────────
 
-  private startTranscriptPolling(): void {
-    const poll = async () => {
-      try {
-        await this.fetchNewTranscriptSegments();
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        console.warn('[Recall] Transcript poll error:', (err as Error).message);
-      }
+  private async waitForMeetingEnd(): Promise<void> {
+    console.log('[Recall] Waiting for meeting to end...');
 
-      // Also check if the meeting ended
-      try {
-        const state = await this.fetchBotState();
-        if (state === 'done' || state === 'fatal' || state === 'analysis_done') {
-          console.log(`[Recall] Bot reached terminal state: ${state}. Doing final transcript fetch.`);
-          // One last fetch to grab remaining segments
-          await this.fetchNewTranscriptSegments();
-          this.stopPolling();
-          this.cleanup();
+    return new Promise<void>((resolve) => {
+      const poll = async () => {
+        try {
+          if (!this.botId) {
+            console.log('[Recall] Bot ID is null, resolving...');
+            if (this.statusPollTimer) clearInterval(this.statusPollTimer);
+            resolve();
+            return;
+          }
+
+          const status = await this.request<RecallBotStatus>(`bot/${this.botId}/`);
+          const changes = status.status_changes ?? [];
+          const latestCode = changes.length > 0 ? changes[changes.length - 1].code : 'unknown';
+          const state = this.mapStatusCode(latestCode);
+
+          console.log(`[Recall] Poll state: ${latestCode} -> ${state}`);
+
+          if (state === 'done' || state === 'fatal' || state === 'analysis_done') {
+            console.log(`[Recall] Meeting ended (state: ${state})`);
+            if (this.statusPollTimer) {
+              clearInterval(this.statusPollTimer);
+              this.statusPollTimer = null;
+            }
+            resolve();
+            return;
+          }
+        } catch (err) {
+          console.warn('[Recall] End-poll error:', (err as Error).message);
         }
-      } catch {
-        // ignore
-      }
-    };
+      };
 
-    // First poll soon after joining
-    setTimeout(poll, 5_000);
-    this.transcriptPollTimer = setInterval(poll, TRANSCRIPT_POLL_INTERVAL_MS);
+      this.statusPollTimer = setInterval(poll, STATUS_POLL_INTERVAL_MS);
+    });
   }
 
-  private async fetchNewTranscriptSegments(): Promise<void> {
+  // ─── Async transcription ───────────────────────────────────────
+
+  private async requestAndWaitForTranscript(): Promise<void> {
     if (!this.botId) return;
 
-    const segments = await this.request<RecallTranscriptSegment[]>(
-      `bot/${this.botId}/transcript/`
-    );
+    // 1. Get bot details to find recording ID
+    const bot = await this.request<RecallBotDetail>(`bot/${this.botId}/`);
+    const recordingId = bot.recordings?.[0]?.id;
 
-    if (!segments || segments.length <= this.lastTranscriptIndex) return;
-
-    const newSegments = segments.slice(this.lastTranscriptIndex);
-    this.lastTranscriptIndex = segments.length;
-
-    for (const segment of newSegments) {
-      this.emitTranscriptAsAudioChunk(segment);
+    if (!recordingId) {
+      console.warn('[Recall] No recording found on bot — skipping transcription');
+      return;
     }
+
+    console.log(`[Recall] Recording ID: ${recordingId}. Requesting async transcription...`);
+
+    // 2. Request async transcription
+    const transcript = await this.request<{ id: string }>(`recording/${recordingId}/create_transcript/`, {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: {
+          recallai_async: {
+            language_code: 'en',
+          },
+        },
+        diarization: {
+          use_separate_streams_when_available: true,
+        },
+      }),
+    });
+
+    const transcriptId = transcript.id;
+    console.log(`[Recall] Transcript requested: ${transcriptId}. Polling for completion...`);
+
+    // 3. Poll until transcript is done (up to 5 minutes)
+    const deadline = Date.now() + 5 * 60 * 1000;
+    const POLL_INTERVAL = 10_000;
+
+    while (Date.now() < deadline) {
+      await this.sleep(POLL_INTERVAL);
+
+      const artifact = await this.request<RecallTranscriptArtifact>(`transcript/${transcriptId}/`);
+      console.log(`[Recall] Transcript status: ${artifact.status.code}`);
+
+      if (artifact.status.code === 'failed') {
+        console.error('[Recall] Transcript processing failed');
+        return;
+      }
+
+      if (artifact.status.code === 'done' && artifact.data.download_url) {
+        console.log('[Recall] Transcript ready. Downloading...');
+
+        const response = await fetch(artifact.data.download_url);
+        if (!response.ok) {
+          console.error('[Recall] Failed to download transcript');
+          return;
+        }
+
+        const segments = (await response.json()) as RecallTranscriptSegment[];
+        const orderedSegments = [...segments].sort(
+          (a, b) => getSegmentRelativeStart(a) - getSegmentRelativeStart(b)
+        );
+        console.log(`[Recall] Downloaded ${segments.length} transcript segments`);
+
+        for (const segment of orderedSegments) {
+          this.emitTranscriptAsAudioChunk(segment);
+        }
+        return;
+      }
+    }
+
+    console.error('[Recall] Timed out waiting for transcript');
   }
 
   /**
@@ -308,24 +400,24 @@ export class RecallProvider implements BotProvider {
     if (!this.audioCallback || !segment.words.length) return;
 
     const fullText = segment.words.map((w) => w.text).join(' ');
-    const startTime = segment.words[0].start_timestamp;
-    const endTime = segment.words[segment.words.length - 1].end_timestamp;
+    const startTime = segment.words[0].start_timestamp.relative;
+    const endTime = segment.words[segment.words.length - 1].end_timestamp.relative;
 
     const chunk: AudioChunk = {
       data: Buffer.from(
         JSON.stringify({
           text: fullText,
-          speaker: segment.speaker,
-          speakerId: String(segment.speaker_id),
+          speaker: segment.participant.name || 'Unknown',
+          speakerId: String(segment.participant.id),
           startTime,
           endTime,
-          confidence: segment.words.reduce((sum, w) => sum + w.confidence, 0) / segment.words.length,
+          confidence: 1.0,
         }),
         'utf-8'
       ),
       startTime,
       endTime,
-      format: 'wav', // signal that this is transcript data wrapped in AudioChunk
+      format: 'wav',
     };
 
     this.audioCallback(chunk);
@@ -337,10 +429,6 @@ export class RecallProvider implements BotProvider {
     if (this.statusPollTimer) {
       clearInterval(this.statusPollTimer);
       this.statusPollTimer = null;
-    }
-    if (this.transcriptPollTimer) {
-      clearInterval(this.transcriptPollTimer);
-      this.transcriptPollTimer = null;
     }
   }
 

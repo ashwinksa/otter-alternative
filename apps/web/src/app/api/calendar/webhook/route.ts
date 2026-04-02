@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
           date: new Date(meeting.start),
           meetUrl: meeting.meetUrl,
           calendarEventId: meeting.id,
-          participants: meeting.attendees.map((a) => ({
+          participants: meeting.attendees.map((a: { email: string; name: string }) => ({
             name: a.name,
             email: a.email,
           })),

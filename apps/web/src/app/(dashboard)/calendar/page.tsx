@@ -27,14 +27,28 @@ export default function CalendarPage() {
   const { data: session } = useSession();
   const [upcoming, setUpcoming] = useState<CalendarMeeting[]>([]);
   const [recorded, setRecorded] = useState<RecordedMeeting[]>([]);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!session) return;
 
     fetch('/api/calendar/upcoming')
-      .then((r) => r.json())
-      .then((data) => setUpcoming(Array.isArray(data) ? data : []))
-      .catch(console.error);
+      .then(async (r) => {
+        const data = await r.json();
+        if (!r.ok) {
+          throw new Error(data?.error || 'Failed to load calendar events');
+        }
+        return data;
+      })
+      .then((data) => {
+        setUpcoming(Array.isArray(data) ? data : []);
+        setCalendarError(null);
+      })
+      .catch((error) => {
+        console.error(error);
+        setUpcoming([]);
+        setCalendarError(error.message || 'Failed to load calendar events');
+      });
 
     fetch('/api/meetings?limit=50')
       .then((r) => r.json())
@@ -71,7 +85,9 @@ export default function CalendarPage() {
         <Card>
           <CardContent className="py-12 text-center">
             <CalendarDays className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-            <p className="text-muted-foreground">No upcoming meetings with Google Meet today</p>
+            <p className="text-muted-foreground">
+              {calendarError || 'No upcoming meetings with Google Meet today'}
+            </p>
           </CardContent>
         </Card>
       ) : (

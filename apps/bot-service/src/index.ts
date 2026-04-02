@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import { connectDB } from '@google-meet-assistant/db';
 import { startMeetingWorker } from './workers/meetingWorker';
 

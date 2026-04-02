@@ -72,6 +72,9 @@ importers:
       lucide-react:
         specifier: ^0.469.0
         version: 0.469.0(react@19.2.4)
+      mongoose:
+        specifier: ^8.10.0
+        version: 8.23.0(socks@2.8.7)
       next:
         specifier: ^15.2.0
         version: 15.5.14(react-dom@19.2.4(react@19.2.4))(react@19.2.4)

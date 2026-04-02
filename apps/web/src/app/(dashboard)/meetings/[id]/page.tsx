@@ -65,6 +65,11 @@ export default function MeetingDetailPage() {
     );
   }
 
+  const orderedTranscriptChunks = [...meeting.transcriptChunks].sort((a, b) => {
+    if (a.startTime !== b.startTime) return a.startTime - b.startTime;
+    return a.speaker.localeCompare(b.speaker);
+  });
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-4">
@@ -209,7 +214,7 @@ export default function MeetingDetailPage() {
           <CardContent className="pt-6">
             {meeting.transcriptChunks.length > 0 ? (
               <div className="space-y-3">
-                {meeting.transcriptChunks.map((chunk, i) => (
+                {orderedTranscriptChunks.map((chunk, i) => (
                   <div key={i} className="flex gap-3">
                     <div className="min-w-[100px]">
                       <span className="text-xs font-medium text-primary">{chunk.speaker}</span>

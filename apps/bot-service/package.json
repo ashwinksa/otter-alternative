@@ -3,9 +3,10 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "DOTENV_CONFIG_PATH=../../.env tsx watch --require dotenv/config src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "migrate:transcript-order": "DOTENV_CONFIG_PATH=../../.env tsx --require dotenv/config src/scripts/migrateTranscriptOrder.ts"
   },
   "dependencies": {
     "@google-meet-assistant/bot-core": "workspace:*",

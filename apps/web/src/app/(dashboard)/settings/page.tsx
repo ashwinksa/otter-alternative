@@ -10,6 +10,15 @@ import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Save, Bot, Brain, Bell, Key } from 'lucide-react';
 
+type KeySource = 'db' | 'env' | 'none';
+
+interface KeySources {
+  openRouterApiKey: KeySource;
+  recallApiKey: KeySource;
+  whisperApiKey: KeySource;
+  sendgridApiKey: KeySource;
+}
+
 interface Settings {
   botMode: 'puppeteer' | 'recall';
   botName: string;
@@ -21,6 +30,7 @@ interface Settings {
   sendgridApiKey: string;
   notifySlack: boolean;
   notifyEmail: boolean;
+  keySources?: KeySources;
 }
 
 const defaultSettings: Settings = {
@@ -46,6 +56,15 @@ const modelOptions = [
   { label: 'Mistral Large', value: 'mistralai/mistral-large-latest' },
 ];
 
+function EnvBadge({ source }: { source?: KeySource }) {
+  if (source !== 'env') return null;
+  return (
+    <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20 dark:bg-blue-900/30 dark:text-blue-300 dark:ring-blue-500/30">
+      from .env
+    </span>
+  );
+}
+
 export default function SettingsPage() {
   const { data: session } = useSession();
   const [settings, setSettings] = useState<Settings>(defaultSettings);
@@ -67,10 +86,11 @@ export default function SettingsPage() {
   const handleSave = async () => {
     setSaving(true);
     try {
+      const { keySources, ...payload } = settings;
       await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings),
+        body: JSON.stringify(payload),
       });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -176,7 +196,7 @@ export default function SettingsPage() {
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="openRouterKey">OpenRouter API Key</Label>
+            <Label htmlFor="openRouterKey">OpenRouter API Key<EnvBadge source={settings.keySources?.openRouterApiKey} /></Label>
             <Input
               id="openRouterKey"
               type="password"
@@ -186,7 +206,7 @@ export default function SettingsPage() {
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="whisperKey">OpenAI API Key (for Whisper)</Label>
+            <Label htmlFor="whisperKey">OpenAI API Key (for Whisper)<EnvBadge source={settings.keySources?.whisperApiKey} /></Label>
             <Input
               id="whisperKey"
               type="password"
@@ -197,7 +217,7 @@ export default function SettingsPage() {
           </div>
           {settings.botMode === 'recall' && (
             <div className="space-y-2">
-              <Label htmlFor="recallKey">Recall.ai API Key</Label>
+              <Label htmlFor="recallKey">Recall.ai API Key<EnvBadge source={settings.keySources?.recallApiKey} /></Label>
               <Input
                 id="recallKey"
                 type="password"
@@ -259,7 +279,7 @@ export default function SettingsPage() {
           </div>
           {settings.notifyEmail && (
             <div className="space-y-2">
-              <Label htmlFor="sendgridKey">SendGrid API Key</Label>
+              <Label htmlFor="sendgridKey">SendGrid API Key<EnvBadge source={settings.keySources?.sendgridApiKey} /></Label>
               <Input
                 id="sendgridKey"
                 type="password"

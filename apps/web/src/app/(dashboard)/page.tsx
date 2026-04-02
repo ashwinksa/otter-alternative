@@ -44,14 +44,28 @@ export default function DashboardPage() {
   const [upcoming, setUpcoming] = useState<UpcomingMeeting[]>([]);
   const [recent, setRecent] = useState<RecentMeeting[]>([]);
   const [stats, setStats] = useState({ total: 0, pending: 0 });
+  const [calendarError, setCalendarError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!session) return;
 
     fetch('/api/calendar/upcoming')
-      .then((r) => r.json())
-      .then(setUpcoming)
-      .catch(console.error);
+      .then(async (r) => {
+        const data = await r.json();
+        if (!r.ok) {
+          throw new Error(data?.error || 'Failed to load calendar events');
+        }
+        return data;
+      })
+      .then((data) => {
+        setUpcoming(Array.isArray(data) ? data : []);
+        setCalendarError(null);
+      })
+      .catch((error) => {
+        console.error(error);
+        setUpcoming([]);
+        setCalendarError(error.message || 'Failed to load calendar events');
+      });
 
     fetch('/api/meetings?limit=5')
       .then((r) => r.json())
@@ -138,7 +152,9 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent>
             {upcoming.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No upcoming meetings today</p>
+              <p className="text-sm text-muted-foreground">
+                {calendarError || 'No upcoming meetings today'}
+              </p>
             ) : (
               <div className="space-y-3">
                 {upcoming.map((meeting) => (

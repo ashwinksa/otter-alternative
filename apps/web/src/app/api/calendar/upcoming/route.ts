@@ -9,8 +9,15 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  if ((session as any).error === 'RefreshAccessTokenError') {
+    return NextResponse.json({ error: 'Reauthentication required' }, { status: 401 });
+  }
+
   try {
     const accessToken = (session as any).accessToken;
+    if (!accessToken) {
+      return NextResponse.json({ error: 'Missing access token' }, { status: 401 });
+    }
     const meetings = await getUpcomingMeetings(accessToken);
     return NextResponse.json(meetings);
   } catch (error) {
